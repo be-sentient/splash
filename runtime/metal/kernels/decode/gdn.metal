@@ -241,6 +241,8 @@ inline void gdn_decode_prologue(
               inputs[k_channel + 32 * g];
           step_tape.kv[token * KvWidth + k_column + 32 * g] = key;
         }
+      } else {
+        shared.values[dim * Rows + token] = bfloat(0.0f);
       }
     }
     if (lane == 0 && writes) {
@@ -349,9 +351,13 @@ inline void gdn_decode_scan(device const State *state_in,
     // faster on M5 Max trees).
     constexpr bool kValuesOnce = true;
     float lane_values[RowsInFlight];
-    if constexpr (Tree && kValuesOnce)
+    if constexpr (Tree && kValuesOnce) {
+      const uint row_slot = lane % Rows;
       for (uint r = 0; r < RowsInFlight; ++r)
-        lane_values[r] = float(shared.values[value_dim[r] * Rows + lane % Rows]);
+        lane_values[r] = (row_slot < rows)
+            ? float(shared.values[value_dim[r] * Rows + row_slot])
+            : 0.0f;
+    }
     for (uint token = 0; token < Rows; ++token) {
       if (token == rows)
         break;
@@ -683,8 +689,8 @@ inline void gdn_fold_phase(device const uchar *state, device uchar *fold,
     float values[RowsInFlight][4];
     for (uint r = 0; r < RowsInFlight; ++r) {
       value_dim[r] = (batch + r) * kDecodeSimdgroups + simd_group;
-      for (uint i = 0; i < 4; ++i)
-        values[r][i] = float(state_in[base(value_dim[r]) + i]);
+      const float4 v = float4(*reinterpret_cast<device const vec<State, 4> *>(state_in + base(value_dim[r])));
+      values[r][0] = v.x; values[r][1] = v.y; values[r][2] = v.z; values[r][3] = v.w;
     }
     gdn_fold_rows<HeadDim, SPLASH_TARGET_VERIFY_ROWS, RowsInFlight>(values, pending, rows, value_dim, lane);
     for (uint r = 0; r < RowsInFlight; ++r)

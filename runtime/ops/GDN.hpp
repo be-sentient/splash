@@ -68,8 +68,11 @@ struct GdnStateStrides final {
   GdnStateFormat format{};
 
   [[nodiscard]] constexpr bool valid() const noexcept {
+    const uint64_t vecAlign = (format == GdnStateFormat::BFloat16) ? 8 : 16;
     return convolutionLayerBytes && recurrentLayerBytes &&
-           convolutionStateBytes && validFormat(format);
+           convolutionStateBytes && validFormat(format) &&
+           (convolutionStateBytes % vecAlign == 0) &&
+           (recurrentLayerBytes % vecAlign == 0);
   }
 };
 
