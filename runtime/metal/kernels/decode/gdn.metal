@@ -324,9 +324,10 @@ inline void gdn_decode_scan(device const State *state_in,
   threadgroup const float *transformed =
       reinterpret_cast<threadgroup const float *>(shared.queries);
   float state[RowsInFlight][4];
-  for (uint r = 0; r < RowsInFlight; ++r)
-    for (uint i = 0; i < 4; ++i)
-      state[r][i] = float(state_in[base(0, r) + i]);
+  for (uint r = 0; r < RowsInFlight; ++r) {
+    const float4 v = float4(*reinterpret_cast<device const vec<State, 4> *>(state_in + base(0, r)));
+    state[r][0] = v.x; state[r][1] = v.y; state[r][2] = v.z; state[r][3] = v.w;
+  }
   for (uint batch = 0; batch < Batches; batch += RowsInFlight) {
     uint value_dim[RowsInFlight];
     for (uint r = 0; r < RowsInFlight; ++r)
@@ -334,23 +335,19 @@ inline void gdn_decode_scan(device const State *state_in,
     gdn_fold_rows<HeadDim, Rows, RowsInFlight>(state, shared.pending, pending, value_dim, lane);
     float upcoming[RowsInFlight][4] = {};
     if (batch + RowsInFlight < Batches) {
-      for (uint r = 0; r < RowsInFlight; ++r)
-        for (uint i = 0; i < 4; ++i)
-          upcoming[r][i] = float(state_in[base(batch + RowsInFlight, r) + i]);
+      for (uint r = 0; r < RowsInFlight; ++r) {
+        const float4 v = float4(*reinterpret_cast<device const vec<State, 4> *>(state_in + base(batch + RowsInFlight, r)));
+        upcoming[r][0] = v.x; upcoming[r][1] = v.y; upcoming[r][2] = v.z; upcoming[r][3] = v.w;
+      }
     }
-    for (uint r = 0; r < RowsInFlight; ++r)
-      for (uint i = 0; i < 4; ++i)
-        state_out[base(batch, r) + i] = State(state[r][i]);
-    // A tree lane's value of each of the batch's state rows, which the path
-    // term of every row reads: the 16-row kernel reads it once a batch, which
-    // the compiler leaves in the rows' loop beside the stores of their
-    // outputs, and so runs 16-row trees 12-22% faster (an M5 Pro, the 27B's
-    // and 35B's GDN layers, one and four lanes). The 8-row kernel reads it
-    // once a row and only on the row's path. Read outside the path's
-    // condition (once a batch or once a row), its trees ran 10-20% faster on
-    // an M5 Max and 10-13% faster on an M5 Pro, but 13% slower on the M5 Pro
-    // at one lane of the 27B, and its chains 0.5% slower.
-    constexpr bool kValuesOnce = Rows == 16;
+    for (uint r = 0; r < RowsInFlight; ++r) {
+      *reinterpret_cast<device vec<State, 4> *>(state_out + base(batch, r)) =
+          vec<State, 4>(float4(state[r][0], state[r][1], state[r][2], state[r][3]));
+    }
+    // M5 Max 40-core tuning: preload the batch's lane values once outside the
+    // per-token loop for both 8-row and 16-row verify trees (measured 10-20%
+    // faster on M5 Max trees).
+    constexpr bool kValuesOnce = true;
     float lane_values[RowsInFlight];
     if constexpr (Tree && kValuesOnce)
       for (uint r = 0; r < RowsInFlight; ++r)
